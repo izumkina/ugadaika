@@ -338,6 +338,16 @@ svg{display:block}
   .grid2{grid-template-columns:1fr}
   .rank{gap:8px}
 }
+.award{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
+.award .awl{font-weight:600;opacity:.75;font-size:15px;letter-spacing:.04em;text-transform:uppercase}
+.aw{display:flex;border-radius:14px;border:2px solid var(--tc);overflow:hidden;background:rgba(0,0,0,.28);box-shadow:0 0 16px color-mix(in srgb,var(--tc) 35%,transparent)}
+.aw button{display:flex;align-items:center;gap:8px;font-weight:700;font-size:17px;color:#fff;padding:11px 16px;text-transform:uppercase;letter-spacing:.04em;transition:background .15s}
+.aw .aw-ok:hover:not(:disabled){background:var(--tc);color:#0b0720}
+.aw .aw-no{border-left:2px solid var(--tc);padding:11px 12px;opacity:.85}
+.aw .aw-no:hover:not(:disabled){background:#e52e4d;opacity:1}
+.aw button:disabled{opacity:.3;cursor:default}
+@media (max-width:700px){.award .awl{display:none}.aw button{font-size:14px;padding:9px 11px}.aw .aw-no{padding:9px 9px}}
+@media (max-width:700px){.controls .sep{display:none}}
 
 </style>
 </head>
@@ -1357,7 +1367,9 @@ async function qPlay() {
 }
 function qPause() { const q = Q(); if (!q || q.status !== 'playing') return; AE.pause(); q.status = 'paused'; saveGame(); render(); }
 function qBuzz(i) {
-  const q = Q(); if (!q || !(q.status === 'playing' || q.status === 'more') || i >= teams.length) return;
+  const q = Q(); if (!q || i >= teams.length) return;
+  if (q.status === 'reveal') { if (!q.res) qAward(i); return; }
+  if (!['playing', 'paused', 'more'].includes(q.status)) return;
   if (q.only != null && q.only !== i) return;
   if (q.locked.includes(i)) return;
   AE.pause(0.05); SFX.buzz(i);
@@ -1374,7 +1386,7 @@ function qCorrect() {
   if (!['answer', 'playing', 'paused'].includes(q.status)) return;
   AE.pause(0.05);
   const pts = q.kind === 'auction' ? q.value : qValue();
-  const fx = scoreUp(team, pts);
+  const fx = scoreUp(team, pts); (q.hist = q.hist || []).push({ t: team, d: pts, ok: true });
   q.res = { team, pts }; q.status = 'reveal'; q.ans = team;
   SFX.correct(); saveGame(); render(); fx(); burstAt(team);
   continueAfterReveal();
@@ -1385,7 +1397,7 @@ function qWrong() {
   if (!['answer', 'playing', 'paused'].includes(q.status)) return;
   SFX.wrong();
   let fx = null;
-  if (S.penalty || q.mode === 'vabank') fx = scoreUp(team, -(q.kind === 'auction' ? q.value : qValue()));
+  if (S.penalty || q.mode === 'vabank') { const v = q.kind === 'auction' ? q.value : qValue(); fx = scoreUp(team, -v); (q.hist = q.hist || []).push({ t: team, d: -v, ok: false }); }
   q.locked.push(team); q.ans = null;
   if (q.kind === 'auction' && q.only != null) {
     q.only = null; q.phase = 'open'; q.limit = q.el + 20;
@@ -1395,6 +1407,45 @@ function qWrong() {
   if (q.only != null || q.locked.length >= teams.length) { qTimeout(true); if (fx) fx(); return; }
   if (q.mode === 'five' && !q.half && q.el >= q.limit - 0.05) { q.status = 'more'; saveGame(); render(); if (fx) fx(); return; }
   q.status = 'playing'; AE.play(); saveGame(); render(); if (fx) fx();
+}
+function qPen() { const q = Q(); return !!(S.penalty || (q && q.mode === 'vabank')); }
+function qCan(i) { const q = Q(); return !!q && !q.locked.includes(i) && (q.only == null || q.only === i); }
+function qAward(i) {
+  const q = Q(); if (!q || !qCan(i)) return;
+  if (q.status === 'reveal') {
+    if (q.res) return;
+    const pts = q.kind === 'auction' ? q.value : qValue();
+    const fx = scoreUp(i, pts); q.res = { team: i, pts }; q.ans = i; (q.hist = q.hist || []).push({ t: i, d: pts, ok: true });
+    SFX.correct(); saveGame(); render(); fx(); burstAt(i); return;
+  }
+  if (!['playing', 'paused', 'answer', 'more', 'timeout'].includes(q.status)) return;
+  if (q.status === 'more' || q.status === 'timeout') q.status = 'paused';
+  q.ans = i; qCorrect();
+}
+function qMiss(i) {
+  const q = Q(); if (!q || !qCan(i)) return;
+  const v = q.kind === 'auction' ? q.value : qValue();
+  if (q.status === 'timeout' || q.status === 'reveal') {
+    SFX.wrong(); let fx = null;
+    if (qPen()) { fx = scoreUp(i, -v); (q.hist = q.hist || []).push({ t: i, d: -v, ok: false }); }
+    q.locked.push(i); saveGame(); render(); if (fx) fx(); return;
+  }
+  if (!['playing', 'paused', 'answer', 'more'].includes(q.status)) return;
+  if (q.status === 'more') q.status = 'paused';
+  q.ans = i; qWrong();
+}
+function qUndo() {
+  const q = Q(); if (!q || !q.hist || !q.hist.length) return;
+  const h = q.hist.pop(); const fx = scoreUp(h.t, -h.d);
+  if (h.ok) { q.res = null; q.ans = null; } else q.locked = q.locked.filter((x) => x !== h.t);
+  SFX.select(); saveGame(); render(); fx();
+}
+function awardRow(label) {
+  const q = Q(), pen = qPen();
+  return el('div', { class: 'award' }, el('span', { class: 'awl' }, label),
+    teams.map((t, i) => (q.only != null && q.only !== i) ? null : el('div', { class: 'aw', style: `--tc:${tc(i)}` },
+      el('button', { class: 'aw-ok', disabled: !qCan(i) || (q.status === 'reveal' && !!q.res), onclick: () => qAward(i), title: 'Угадали, начислить очки' }, icon('check', 20), t.name),
+      el('button', { class: 'aw-no', disabled: !qCan(i) || (q.status === 'reveal' && !pen), onclick: () => qMiss(i), title: pen ? 'Ошиблись, снять очки' : 'Ошиблись, больше не отвечают' }, icon('x', 18)))));
 }
 function qTimeout(quiet) {
   const q = Q(); if (!q) return;
@@ -1551,6 +1602,7 @@ function openHelp() {
     el('div', { class: 'mbox' },
       el('h2', null, 'Подсказки ведущему'),
       el('div', { class: 'keys' },
+        k(['✓'], 'Угадали: нажмите ✓ у команды, очки начислятся сразу. ✗ — ошиблись'),
         k(teams.map((t) => keyLabel(t.key)), '«Знаю!» — кнопки команд. Можно кликнуть по команде или нажать её номер 1–' + teams.length),
         k(['Пробел'], 'Играть / пауза'),
         k(['Enter'], 'Верно, дальше'),
@@ -1681,7 +1733,7 @@ function renderQ() {
     main.append(el('div', { class: 'answer' },
       song.artist && el('div', { class: 'art' }, song.artist),
       el('div', { class: 'ttl' }, song.title),
-      el('div', { class: 'res', style: q.res ? `--tc:${tc(q.res.team)}` : '' }, q.res ? ['+' + q.res.pts + ' · ', el('b', null, teams[q.res.team].name)] : 'Очки никто не получил')));
+      el('div', { class: 'res', style: q.res ? `--tc:${tc(q.res.team)}` : '' }, q.res ? ['+' + q.res.pts + ' · ', el('b', null, teams[q.res.team].name)] : 'Кто угадал?')));
   }
   let status = '';
   if (q.status === 'ready') status = q.loading ? 'Загружаю…' : (q.only != null ? el('span', null, 'Отвечает ', el('span', { style: `color:${tc(q.only)}` }, teams[q.only].name)) : '');
@@ -1696,29 +1748,32 @@ function renderQ() {
     C.push(el('button', { class: 'btn gold huge', disabled: q.loading, onclick: qPlay }, icon('play', 26), 'Играть', kb('Пробел')));
     C.push(el('button', { class: 'btn ghost', onclick: qCancel }, icon('back'), kb('Esc')));
   } else if (q.status === 'playing' || q.status === 'paused') {
-    if (q.only != null) {
-      C.push(el('button', { class: 'btn green big', onclick: qCorrect }, icon('check'), 'Верно', kb('Enter')));
-      C.push(el('button', { class: 'btn red big', onclick: qWrong }, icon('x'), 'Неверно', kb('⌫')));
-      C.push(el('div', { class: 'sep' }));
-    }
+    C.push(awardRow('Угадали:'));
+    C.push(el('div', { class: 'sep' }));
     C.push(q.status === 'playing'
       ? el('button', { class: 'btn', onclick: qPause, title: 'Пауза' }, icon('pause'), kb('Пробел'))
       : el('button', { class: 'btn gold', onclick: qPlay }, icon('play'), 'Дальше', kb('Пробел')));
     C.push(el('button', { class: 'btn', onclick: qReplay, title: 'Сначала' }, icon('replay')));
     C.push(peekBtn(song));
-    C.push(el('button', { class: 'btn', onclick: qReveal, title: 'Показать ответ' }, 'Ответ'));
+    C.push(el('button', { class: 'btn', onclick: qReveal, title: 'Показать ответ, очки можно дать потом' }, 'Ответ'));
   } else if (q.status === 'answer') {
     C.push(el('button', { class: 'btn green big', onclick: qCorrect }, icon('check'), 'Верно', kb('Enter')));
     C.push(el('button', { class: 'btn red big', onclick: qWrong }, icon('x'), 'Неверно', kb('⌫')));
     C.push(peekBtn(song));
   } else if (q.status === 'more') {
+    C.push(awardRow('Угадали:'));
+    C.push(el('div', { class: 'sep' }));
     C.push(el('button', { class: 'btn gold big', onclick: qMore }, icon('play'), 'Ещё 10 секунд · ½', kb('Пробел')));
     C.push(el('button', { class: 'btn', onclick: qReveal, title: 'Показать ответ' }, 'Ответ'));
   } else if (q.status === 'timeout') {
+    C.push(awardRow('Угадали:'));
+    C.push(el('div', { class: 'sep' }));
     C.push(el('button', { class: 'btn gold big', onclick: qReveal }, 'Показать ответ', kb('Enter')));
     C.push(el('button', { class: 'btn', onclick: qReplay, title: 'Сыграть ещё раз' }, icon('replay')));
   } else if (q.status === 'reveal') {
-    C.push(el('button', { class: 'btn gold big', onclick: qDone }, back, icon('arrow'), kb('Enter')));
+    if (!q.res) { C.push(awardRow('Угадали:')); C.push(el('div', { class: 'sep' })); }
+    if (q.hist && q.hist.length) C.push(el('button', { class: 'btn ghost', onclick: qUndo, title: 'Отменить последнее начисление' }, icon('replay'), 'Отменить'));
+    C.push(el('button', { class: 'btn gold big', onclick: qDone }, q.res ? back : 'Никто, ' + back.toLowerCase(), icon('arrow'), kb('Enter')));
   }
   return [head, main, el('div', { class: 'qstatus' }, status), el('div', { class: 'controls' }, C)];
 }
